@@ -33,6 +33,8 @@ const Env = z.object({
   METRICS_TOKEN: z.string().min(32, 'METRICS_TOKEN must be at least 32 characters').optional(),
   /** `json` writes one JSON object per log line (default in production); `text` is for local work. */
   LOG_FORMAT: z.enum(['json', 'text']).optional(),
+  /** Reverse proxies in front of the API that append to X-Forwarded-For (edge proxy + samp-intel-ai = 2). */
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).optional(),
 });
 export type Env = z.infer<typeof Env>;
 
