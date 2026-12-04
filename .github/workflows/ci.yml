@@ -65,8 +65,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Build API and web images
-        env:
-          POSTGRES_PASSWORD: ci
-          SI_API_DB_PASSWORD: ci
-        run: docker compose --profile app build api web
+      - name: Container stack rules (docs/runbooks/containers.md)
+        run: |
+          for f in environment/*.env.example; do cp "$f" "${f%.example}"; done
+          docker compose config -q
+          docker compose -f docker-compose.prod.yml config -q
+          dev() { docker compose config --format json; }
+          prod() { docker compose -f docker-compose.prod.yml config --format json; }
+          # docker-compose.prod.yml is docker-compose.yml without build sections.
+          diff <(dev | jq -S 'del(.services[].build)') <(prod | jq -S .)
+          test "$(prod | jq '[.services[] | select(.build != null)] | length')" = 0
+          # No service publishes a port.
+          test "$(dev | jq '[.services[] | select(.ports != null)] | length')" = 0
+          # Every image is registry.sampledge.com/samp-intel-ai/<service>:1.0.0, and every service reads environment/<service>.env.
+          test "$(dev | jq '[.services | to_entries[] | select(.value.image != "registry.sampledge.com/samp-intel-ai/\(.key):1.0.0")] | length')" = 0
+          test "$(docker compose config --no-normalize --no-interpolate --format json | jq '[.services | to_entries[] | .key as $k | select((.value.env_file // []) | map(.path | endswith("/environment/\($k).env")) | any | not)] | length')" = 0
+          # Only the gateway is on publicweb, which is external; only the API is on the egress network.
+          test "$(dev | jq -r '[.services | to_entries[] | select(.value.networks | has("publicweb")) | .key] | join(",")')" = samp-intel-ai
+          test "$(dev | jq -r '.networks.publicweb.external')" = true
+          test "$(dev | jq -r '[.services | to_entries[] | select(.value.networks | has("api-egress")) | .key] | join(",")')" = api
+          # Every other network is internal and named after a service.
+          test "$(dev | jq -r '[.networks | to_entries[] | select(.key != "publicweb" and .key != "api-egress") | select(.value.internal != true) | .key] | length')" = 0
+          test "$(dev | jq -r '. as $c | [.networks | keys[] | select(. != "publicweb" and . != "api-egress") | select($c.services[.] == null)] | length')" = 0
+          docker run --rm -v "$PWD/docker/samp-intel-ai/default.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.30.8-alpine nginx -t
+      - name: Build all images
+        run: docker compose build

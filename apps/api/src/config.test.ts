@@ -29,4 +29,9 @@ describe('production configuration', () => {
   it('allows local settings outside production', () => {
     expect(() => loadEnv({ ...good, NODE_ENV: 'development', COOKIE_SECURE: 'false', WEB_ORIGIN: 'http://localhost:3100' })).not.toThrow();
   });
+  it('reads how many proxy hops to trust', () => {
+    expect(loadEnv({ ...good, TRUST_PROXY_HOPS: '2' }).TRUST_PROXY_HOPS).toBe(2);
+    expect(loadEnv(good).TRUST_PROXY_HOPS).toBeUndefined();
+    expect(() => loadEnv({ ...good, TRUST_PROXY_HOPS: '9' })).toThrow();
+  });
 });

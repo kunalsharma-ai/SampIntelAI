@@ -2,6 +2,7 @@
 
 | Runbook | Use it when |
 |---|---|
+| [containers.md](containers.md) | Building, pushing and running the Docker Compose stack (gateway, networks, env files, first admin) |
 | [deployment.md](deployment.md) | Shipping a release to staging or production (needs an approved change) |
 | [operations.md](operations.md) | Day-to-day checks: health, metrics, scheduler, logs, scaling |
 | [incidents.md](incidents.md) | Something is wrong: triage, kill switches, communication |

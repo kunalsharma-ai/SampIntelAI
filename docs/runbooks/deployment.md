@@ -21,7 +21,7 @@ A person runs the steps below with an approved change record.
 ## 3. Production (only with the recorded approval)
 
 1. Take a backup: `scripts/backup.sh` (see [backup-restore.md](backup-restore.md)). Note the file name in the change.
-2. Run migrations once, as the owner role: the `migrate` container (`node packages/db/dist/migrate.js` with
+2. Run migrations once, as the owner role: the `migrate` container ([containers.md](containers.md)) (`node packages/db/dist/migrate.js` with
    `DATABASE_ADMIN_URL`). Migrations are forward-only and idempotent.
 3. Roll the API: start new instances, wait for `GET /api/v1/health/ready` to answer 200, then drain old ones.
    The QA worker locks jobs with `SKIP LOCKED`, so old and new instances can overlap safely.

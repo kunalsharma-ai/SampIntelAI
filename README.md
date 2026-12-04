@@ -26,17 +26,24 @@ Requirements: Node 26.13.1 LTS, pnpm 12.23.0, Docker (or PostgreSQL 18 and Redis
 
 ```bash
 cp .env.example .env                       # fill every CHANGE-ME
-docker compose up -d postgres redis
+docker compose -f docker-compose.dev.yml up -d   # Postgres and Redis on 127.0.0.1
 pnpm install
 pnpm build
-docker compose exec postgres psql -U postgres -d sampintel -c "create role si_api login password '<SI_API_DB_PASSWORD>'"
+docker compose -f docker-compose.dev.yml exec postgres psql -U postgres -d sampintel -c "create role si_api login password '<SI_API_DB_PASSWORD>'"
 pnpm db:migrate
-docker compose exec postgres psql -U postgres -d sampintel -c "grant si_app to si_api"
+docker compose -f docker-compose.dev.yml exec postgres psql -U postgres -d sampintel -c "grant si_app to si_api"
 pnpm db:seed:demo                          # optional: DEMO tenant `demo`, fictional accounts
 pnpm dev                                   # web http://localhost:3100 · API http://localhost:4100/api/v1
 ```
 
 Ports 3100/4100 let SampIntel AI run next to Supply360 (3000/4000) on one machine.
+
+### Containers
+
+`docker-compose.yml` runs the whole stack behind the `samp-intel-ai` NGINX gateway with no published ports, one
+internal network per service, settings in `environment/<service>.env` and images at
+`registry.sampledge.com/samp-intel-ai/<service>:1.0.0`. `docker-compose.prod.yml` is the same without `build:`.
+See [docs/runbooks/containers.md](docs/runbooks/containers.md).
 
 ## Tests
 

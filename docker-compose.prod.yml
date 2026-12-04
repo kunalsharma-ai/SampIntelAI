@@ -1,0 +1,124 @@
+# SampIntel AI production stack: docker-compose.yml without the `build:` sections. Images come from the registry.
+#
+# - samp-intel-ai is the NGINX gateway and the only way in: /api/ goes to the API, everything else to the web app.
+# - No service publishes a port, the gateway included.
+# - Every service has an internal network named after it (no route to the host or the internet). A service joins
+#   the network of each service it talks to:
+#       postgres  <- migrate, api          redis <- api
+#       api       <- web, samp-intel-ai    web   <- samp-intel-ai
+# - Only the API also joins api-egress, an outbound-only network, because it calls the AI providers tenants add.
+# - The gateway also joins publicweb, an external network this file does not create or manage. The edge proxy on it
+#   terminates TLS and forwards to http://samp-intel-ai:80.
+# - Each service reads environment/<service>.env (copy each environment/<service>.env.example and fill it in).
+# - Every image is registry.sampledge.com/samp-intel-ai/<service>:1.0.0.
+#
+# Start:           docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d
+# First admin:     docker compose -f docker-compose.prod.yml exec -it api node dist/scripts/create-tenant.js --slug <workspace> --name "<Name>" --admin-email <e-mail> --admin-name "<Your Name>"
+# See deploy/README.md. Do not deploy to production without an approved change.
+name: samp-intel-ai
+
+services:
+  postgres:
+    image: registry.sampledge.com/samp-intel-ai/postgres:1.0.0
+    restart: unless-stopped
+    env_file: environment/postgres.env
+    volumes: ['pgdata:/var/lib/postgresql']
+    networks: [postgres]
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d sampintel']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: registry.sampledge.com/samp-intel-ai/redis:1.0.0
+    restart: unless-stopped
+    env_file: environment/redis.env
+    volumes: ['redisdata:/data']
+    networks: [redis]
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Applies migrations, then creates or updates the si_api login role (member of si_app) from SI_API_DB_PASSWORD.
+  migrate:
+    image: registry.sampledge.com/samp-intel-ai/migrate:1.0.0
+    command: ['node', 'packages/db/dist/migrate.js']
+    restart: 'no'
+    env_file: environment/migrate.env
+    networks: [postgres]
+    security_opt: ['no-new-privileges:true']
+    depends_on: { postgres: { condition: service_healthy } }
+
+  api:
+    image: registry.sampledge.com/samp-intel-ai/api:1.0.0
+    restart: unless-stopped
+    env_file: environment/api.env
+    networks:
+      api:
+        aliases: [samp-intel-ai-api]
+      postgres: {}
+      redis: {}
+      api-egress: {}
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://localhost:4100/api/v1/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  web:
+    image: registry.sampledge.com/samp-intel-ai/web:1.0.0
+    restart: unless-stopped
+    env_file: environment/web.env
+    networks:
+      web:
+        aliases: [samp-intel-ai-web]
+      api: {}
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://localhost:3100/login').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on: { api: { condition: service_healthy } }
+
+  samp-intel-ai:
+    image: registry.sampledge.com/samp-intel-ai/samp-intel-ai:1.0.0
+    container_name: samp-intel-ai
+    restart: unless-stopped
+    env_file: environment/samp-intel-ai.env
+    networks: [api, web, publicweb]
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1/nginx-health >/dev/null']
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      api: { condition: service_healthy }
+      web: { condition: service_healthy }
+
+networks:
+  # One internal network per service: no route to the host or the internet.
+  postgres: { internal: true }
+  redis: { internal: true }
+  api: { internal: true }
+  web: { internal: true }
+  # Outbound-only network for the API's calls to AI providers. Nothing listens on it and no port is published.
+  api-egress: {}
+  # Created and managed outside this file (the edge proxy's stack). Only samp-intel-ai joins it.
+  publicweb:
+    name: publicweb
+    external: true
+
+volumes:
+  pgdata:
+  redisdata:

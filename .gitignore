@@ -8,3 +8,6 @@ coverage/
 .env.*
 !.env.example
 next-env.d.ts
+
+# Per-service Docker Compose settings hold secrets; only the examples are committed.
+environment/*.env

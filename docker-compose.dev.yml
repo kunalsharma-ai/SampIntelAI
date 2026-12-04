@@ -1,0 +1,27 @@
+# Local development only: PostgreSQL and Redis on 127.0.0.1 for `pnpm dev` and the integration tests.
+#   docker compose -f docker-compose.dev.yml up -d
+# The container stack (no published ports, NGINX gateway) is docker-compose.yml / docker-compose.prod.yml.
+name: samp-intel-ai-dev
+
+services:
+  postgres:
+    image: postgres:18.7-trixie
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: sampintel
+    ports: ['127.0.0.1:5432:5432']
+    volumes: ['pgdata:/var/lib/postgresql']
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d sampintel']
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:8.12.0-alpine
+    ports: ['127.0.0.1:6379:6379']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+
+volumes:
+  pgdata:
