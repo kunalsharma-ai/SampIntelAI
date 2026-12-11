@@ -408,6 +408,37 @@ await page.getByText('Guardrails').waitFor();
 await page.getByText('QA-GROCERY').first().waitFor();
 await shot('32-dashboard-after');
 
+// 7b. Autopilot and the built-in AI
+await page.goto(`${BASE}/providers`);
+await page.locator('[data-testid=builtin-ai]').waitFor();
+check('AI API management shows the built-in AI card', (await page.locator('[data-testid=builtin-ai]').count()) === 1);
+await shot('33-builtin-ai');
+await page.goto(`${BASE}/autopilot`);
+await page.getByText('What it never does').waitFor();
+const apSwitch = page.getByRole('switch', { name: /Autopilot is (ON|OFF)/ });
+if ((await apSwitch.getAttribute('aria-checked')) !== 'true') await apSwitch.click();
+await page.getByRole('switch', { name: 'Autopilot is ON' }).waitFor();
+check('the Autopilot can be switched on from its page', true);
+await toastGone();
+await page.getByRole('button', { name: 'Run now' }).click();
+await page.getByText(/Done: \d+ scenarios/).waitFor();
+await page.getByText(/^Audited \d+ sessions/).first().waitFor();
+check('Run now creates, schedules and audits by itself', true);
+await toastGone();
+await page.getByRole('button', { name: 'Range errors kitne mile?' }).click();
+await page.getByText('From the rules (no AI) · Hinglish').waitFor();
+check('the Autopilot answers a Hinglish question', true);
+await page.getByLabel('Your question').fill('आज कितने जॉब चल रहे हैं?');
+await page.getByRole('button', { name: 'Ask', exact: true }).click();
+await page.getByText('From the rules (no AI) · हिन्दी').waitFor();
+check('the Autopilot answers in Hindi', true);
+await toastGone();
+await axe('Autopilot');
+await shot('34-autopilot');
+await toastGone();
+await page.getByRole('heading', { name: 'Response audit' }).scrollIntoViewIfNeeded();
+await shot('35-autopilot-audit');
+
 // 8. Themes
 for (const [i, t] of ['arctic', 'violet', 'emerald', 'midnight', 'glass', 'adventure'].entries()) {
   await page.evaluate((id) => localStorage.setItem('si-theme', id), t);

@@ -29,7 +29,7 @@ function withDb(url: string, db: string) {
   return u.toString();
 }
 
-export async function startHarness(): Promise<Harness> {
+export async function startHarness(extraEnv: Record<string, string> = {}): Promise<Harness> {
   const name = `si_test_${randomBytes(4).toString('hex')}`;
   const root = new pg.Client({ connectionString: ADMIN });
   await root.connect();
@@ -60,6 +60,7 @@ export async function startHarness(): Promise<Harness> {
     DATABASE_ADMIN_URL: adminUrl,
     SESSION_SECRET: randomBytes(32).toString('hex'),
     FIELD_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+    ...extraEnv,
   });
   const app = await createApp(env);
   await app.init();

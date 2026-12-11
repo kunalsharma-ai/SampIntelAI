@@ -21,8 +21,8 @@ usually ending in `/v1`. Azure OpenAI sends its key in an `api-key` header, whic
 ## Safety rules the screen enforces
 
 - Addresses must be `https://` and public. Local and private addresses (localhost, 10.x, 192.168.x, cloud metadata,
-  `.internal`) are refused, and checked again on every call. A model you run yourself must be served at a public
-  https address.
+  `.internal`) are refused, and checked again on every call. The one exception is SampIntel's own **Built-in AI**
+  (see [built-in-ai.md](built-in-ai.md)), whose address is fixed in server configuration and cannot be typed here.
 - If the API type or address of a saved connection changes, the key must be entered again, so a stored key is
   never sent somewhere new.
 - Survey text is passed to the model as untrusted data, and no key ever appears in a prompt, log or error message.

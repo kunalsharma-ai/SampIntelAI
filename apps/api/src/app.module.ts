@@ -23,6 +23,9 @@ import { ModelGateway } from './qa/gateway.js';
 import { QaController } from './qa/qa.controller.js';
 import { QaService } from './qa/qa.service.js';
 import { QaWorker } from './qa/worker.js';
+import { BuiltinAi } from './qa/builtin.js';
+import { AutopilotController } from './autopilot/autopilot.controller.js';
+import { AutopilotService } from './autopilot/autopilot.service.js';
 
 @Module({})
 export class AppModule {
@@ -43,6 +46,8 @@ export class AppModule {
         QaService,
         ModelGateway,
         QaWorker,
+        BuiltinAi,
+        AutopilotService,
         { provide: APP_GUARD, useClass: ThrottlerGuard },
         { provide: APP_GUARD, useClass: SessionGuard },
         { provide: APP_FILTER, useClass: ProblemFilter },
@@ -62,6 +67,7 @@ export class AppModule {
         AiController,
         ExportsController,
         IntegrationController,
+        AutopilotController,
       ],
     };
   }

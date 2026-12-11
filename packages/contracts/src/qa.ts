@@ -227,7 +227,7 @@ export const SessionReview = z.object({
  * How SampIntel talks to a model. Most providers (free and paid) speak the OpenAI chat format, so
  * `openai_compatible` plus a base URL covers them; Claude and Gemini use their own APIs.
  */
-export const PROVIDER_KINDS = ['fixture', 'anthropic', 'openai', 'gemini', 'openai_compatible'] as const;
+export const PROVIDER_KINDS = ['fixture', 'anthropic', 'openai', 'gemini', 'openai_compatible', 'builtin'] as const;
 export const ProviderKind = z.enum(PROVIDER_KINDS);
 export type ProviderKind = z.infer<typeof ProviderKind>;
 export const PROVIDER_KIND_LABELS: Record<ProviderKind, string> = {
@@ -236,6 +236,7 @@ export const PROVIDER_KIND_LABELS: Record<ProviderKind, string> = {
   openai: 'OpenAI API',
   gemini: 'Gemini API (Google)',
   openai_compatible: 'OpenAI-compatible API',
+  builtin: 'Built-in AI (runs on your own server)',
 };
 
 /** A tenant's name for one AI connection, such as "groq" or "claude-prod". The fixture connection is always "fixture". */
@@ -292,7 +293,7 @@ export interface AiPreset {
   model?: string;
   maxOutputTokens?: number;
   freeTier: boolean;
-  keyPage: string;
+  keyPage?: string;
   note?: string;
 }
 
@@ -301,6 +302,15 @@ export interface AiPreset {
  * OpenAI-compatible service. A free tier is the provider's offer and can change; check its page.
  */
 export const AI_PRESETS: AiPreset[] = [
+  {
+    id: 'builtin',
+    label: 'Built-in AI (own server)',
+    kind: 'builtin',
+    model: 'qwen3.5:2b',
+    maxOutputTokens: 600,
+    freeTier: true,
+    note: 'Runs in the ai container next to SampIntel. No key, no per-call cost, nothing leaves your server.',
+  },
   {
     id: 'claude',
     label: 'Claude (Anthropic)',

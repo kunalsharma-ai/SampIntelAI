@@ -32,6 +32,9 @@ export interface QuestionRecord {
   validation: string;
   flags: string[];
   seconds: number;
+  /** The range the page declared for a number question. */
+  minValue?: number | null;
+  maxValue?: number | null;
 }
 
 export interface Finding {
@@ -180,6 +183,8 @@ export async function runSession(input: {
           validation: 'not_answered:page_timeout',
           flags,
           seconds: pageSeconds,
+          minValue: q.min ?? null,
+          maxValue: q.max ?? null,
         });
         outcome = 'timeout';
         stopReason = null;
@@ -232,6 +237,8 @@ export async function runSession(input: {
           validation,
           flags: [...flags],
           seconds: pageSeconds,
+          minValue: q.min ?? null,
+          maxValue: q.max ?? null,
         });
         answer = ruleAnswer(q, rec.topic, profile, input.seed, openIndex);
         by = 'rules';
@@ -258,6 +265,8 @@ export async function runSession(input: {
         validation,
         flags,
         seconds: pageSeconds,
+        minValue: q.min ?? null,
+        maxValue: q.max ?? null,
       });
     }
   }

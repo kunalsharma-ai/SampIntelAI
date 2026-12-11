@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Inject, Param, ParseUUIDPipe, 
 import { BudgetLimit, ConnectionId, ModelListRequest, ProviderConfig } from '@si/contracts';
 import { aiProjects, aiUsageRecords, apiBudgetLimits, providerConfigurations, withTenant, type Db } from '@si/db';
 import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { actorOf, AuditService } from '../audit/audit.service.js';
 import type { RequestContext } from '../common/context.js';
 import { Ctx, RequirePermissions } from '../common/decorators.js';
@@ -9,8 +10,12 @@ import { problem } from '../common/problem.js';
 import { ZodPipe } from '../common/zod.pipe.js';
 import { DB } from '../db/db.module.js';
 import { assertHttpsAddress, EgressRefused } from './egress.js';
+import { BuiltinAi, MODEL_NAME } from './builtin.js';
 import { ModelGateway } from './gateway.js';
 import { listModels, ModelUnavailable } from './providers.js';
+
+const BuiltinModel = z.object({ model: z.string().trim().toLowerCase().regex(MODEL_NAME, 'A model name such as qwen3.5:2b') });
+type BuiltinModel = z.infer<typeof BuiltinModel>;
 
 const usd = (micros: number) => Math.round(micros) / 1_000_000;
 const FIXTURE_DEFAULT = {
@@ -54,6 +59,7 @@ export class AiController {
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
     private readonly gateway: ModelGateway,
+    private readonly builtin: BuiltinAi,
   ) {}
 
   @Get('providers')
@@ -101,7 +107,12 @@ export class AiController {
         'base_url_required',
         "Add the base URL from the provider's API docs, for example https://api.groq.com/openai/v1",
       );
-    const baseUrl = b.kind === 'fixture' ? null : (b.baseUrl?.replace(/\/+$/, '') ?? null);
+    if (b.kind === 'builtin' && (b.baseUrl || b.apiKey))
+      throw problem.badRequest(
+        'builtin_fixed_address',
+        'The built-in AI runs on your own server: it takes no address and no key',
+      );
+    const baseUrl = b.kind === 'fixture' || b.kind === 'builtin' ? null : (b.baseUrl?.replace(/\/+$/, '') ?? null);
     checkAddress(baseUrl ?? undefined);
     return withTenant(this.db, ctx.tenantId, async (tx) => {
       const [existing] = await tx.select().from(providerConfigurations).where(eq(providerConfigurations.provider, id));
@@ -112,12 +123,12 @@ export class AiController {
       if (moved && existing.sealedKey && !b.apiKey)
         throw problem.badRequest('key_reentry_required', 'The API type or address changed, so enter the key again');
       const sealedKey =
-        b.kind === 'fixture'
+        b.kind === 'fixture' || b.kind === 'builtin'
           ? null
           : b.apiKey
             ? this.gateway.seal(id, ctx.tenantId, b.apiKey)
             : (existing?.sealedKey ?? null);
-      if (b.enabled && b.kind !== 'fixture' && !sealedKey)
+      if (b.enabled && b.kind !== 'fixture' && b.kind !== 'builtin' && !sealedKey)
         throw problem.badRequest('key_required', 'Add an API key before turning this provider on');
       if (b.enabled)
         // One provider answers at a time, so spend and model versions stay attributable.
@@ -212,6 +223,7 @@ export class AiController {
   models(@Ctx() ctx: RequestContext, @Body(new ZodPipe(ModelListRequest)) b: ModelListRequest) {
     if (b.kind === 'openai_compatible' && !b.baseUrl)
       throw problem.badRequest('base_url_required', 'Add the base URL first');
+    if (b.kind === 'builtin') return this.builtinModels();
     const baseUrl = b.baseUrl?.replace(/\/+$/, '') ?? null;
     checkAddress(baseUrl ?? undefined);
     return withTenant(this.db, ctx.tenantId, async (tx) => {
@@ -235,13 +247,70 @@ export class AiController {
           apiKey,
           timeoutMs: 15_000,
           maxOutputTokens: 16,
-        });
+        }, this.gateway.deps);
         return { ok: true, models, reason: null, detail: null };
       } catch (e) {
         if (e instanceof ModelUnavailable) return { ok: false, models: [], reason: e.reason, detail: e.detail ?? null };
         throw e;
       }
     });
+  }
+
+  private async builtinModels() {
+    try {
+      const models = await listModels(
+        { kind: 'builtin', baseUrl: null, authStyle: 'bearer', model: '', apiKey: null, timeoutMs: 10_000, maxOutputTokens: 16 },
+        this.gateway.deps,
+      );
+      return { ok: true, models, reason: null, detail: null };
+    } catch (e) {
+      if (e instanceof ModelUnavailable) return { ok: false, models: [], reason: e.reason, detail: e.detail ?? null };
+      throw e;
+    }
+  }
+
+  /** Whether the built-in AI container is installed and reachable, its models, and any downloads in progress. */
+  @Get('builtin')
+  @RequirePermissions('qa_projects.read')
+  builtinStatus() {
+    return this.builtin.status();
+  }
+
+  /** Downloads a model into the built-in AI. It runs in the background; the screen polls GET /ai/builtin. */
+  @Post('builtin/pull')
+  @HttpCode(202)
+  @RequirePermissions('providers.manage')
+  async builtinPull(@Ctx() ctx: RequestContext, @Body(new ZodPipe(BuiltinModel)) b: BuiltinModel) {
+    if (!this.builtin.base)
+      throw problem.conflict('builtin_not_installed', 'The built-in AI container is not installed on this server');
+    const st = this.builtin.startPull(b.model);
+    await withTenant(this.db, ctx.tenantId, (tx) =>
+      this.audit.write(tx, actorOf(ctx), {
+        action: 'builtin_ai.model_download',
+        targetType: 'provider',
+        targetId: 'builtin',
+        details: { model: b.model },
+      }),
+    );
+    return st;
+  }
+
+  @Delete('builtin/models/:model')
+  @RequirePermissions('providers.manage')
+  async builtinRemove(@Ctx() ctx: RequestContext, @Param('model') raw: string) {
+    const { model } = new ZodPipe(BuiltinModel).transform({ model: raw }) as BuiltinModel;
+    if (!this.builtin.base)
+      throw problem.conflict('builtin_not_installed', 'The built-in AI container is not installed on this server');
+    await this.builtin.remove(model);
+    await withTenant(this.db, ctx.tenantId, (tx) =>
+      this.audit.write(tx, actorOf(ctx), {
+        action: 'builtin_ai.model_removed',
+        targetType: 'provider',
+        targetId: 'builtin',
+        details: { model },
+      }),
+    );
+    return { ok: true };
   }
 
   @Get('usage')

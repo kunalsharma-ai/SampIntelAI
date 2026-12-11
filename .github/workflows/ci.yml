@@ -80,13 +80,17 @@ jobs:
           # Every image is registry.sampledge.com/samp-intel-ai/<service>:1.0.0, and every service reads environment/<service>.env.
           test "$(dev | jq '[.services | to_entries[] | select(.value.image != "registry.sampledge.com/samp-intel-ai/\(.key):1.0.0")] | length')" = 0
           test "$(docker compose config --no-normalize --no-interpolate --format json | jq '[.services | to_entries[] | .key as $k | select((.value.env_file // []) | map(.path | endswith("/environment/\($k).env")) | any | not)] | length')" = 0
-          # Only the gateway is on publicweb, which is external; only the API is on the egress network.
+          # Only the gateway is on publicweb, which is external; only the API is on the egress network, and only the
+          # built-in AI on its model-download network.
           test "$(dev | jq -r '[.services | to_entries[] | select(.value.networks | has("publicweb")) | .key] | join(",")')" = samp-intel-ai
           test "$(dev | jq -r '.networks.publicweb.external')" = true
           test "$(dev | jq -r '[.services | to_entries[] | select(.value.networks | has("api-egress")) | .key] | join(",")')" = api
+          test "$(dev | jq -r '[.services | to_entries[] | select(.value.networks | has("ai-egress")) | .key] | join(",")')" = ai
+          # Only the API can reach the built-in AI.
+          test "$(dev | jq -r '[.services | to_entries[] | select(.value.networks | has("ai")) | .key] | sort | join(",")')" = ai,api
           # Every other network is internal and named after a service.
-          test "$(dev | jq -r '[.networks | to_entries[] | select(.key != "publicweb" and .key != "api-egress") | select(.value.internal != true) | .key] | length')" = 0
-          test "$(dev | jq -r '. as $c | [.networks | keys[] | select(. != "publicweb" and . != "api-egress") | select($c.services[.] == null)] | length')" = 0
+          test "$(dev | jq -r '[.networks | to_entries[] | select(.key != "publicweb" and .key != "api-egress" and .key != "ai-egress") | select(.value.internal != true) | .key] | length')" = 0
+          test "$(dev | jq -r '. as $c | [.networks | keys[] | select(. != "publicweb" and . != "api-egress" and . != "ai-egress") | select($c.services[.] == null)] | length')" = 0
           docker run --rm -v "$PWD/docker/samp-intel-ai/default.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.30.8-alpine nginx -t
       - name: Build all images
         run: docker compose build

@@ -1,7 +1,7 @@
 'use client';
 import { AI_PRESETS, PROVIDER_KIND_LABELS, type AiPreset, type AuthStyle, type ProviderKind } from '@si/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Cpu, ExternalLink, ListRestart, Lock, Plus, Trash2, XCircle, Zap } from 'lucide-react';
+import { CheckCircle2, Cpu, Download, ExternalLink, ListRestart, Lock, Plus, Server, Trash2, XCircle, Zap } from 'lucide-react';
 import { useId, useState } from 'react';
 import { toast } from 'sonner';
 import { Field, Table, Td, errMsg, when } from '@/components/qa/kit';
@@ -72,6 +72,13 @@ const REASONS: Record<string, string> = {
   address_host_not_found: 'That address could not be found. Check the base URL.',
   address_host_not_public: 'Only public internet addresses can be used, not local or private ones.',
   address_https_required: 'Use an https:// address.',
+  builtin_not_installed: 'The built-in AI container is not installed on this server.',
+};
+const PURPOSES: Record<string, string> = {
+  connection_test: 'Test',
+  answer_open_question: 'Answer',
+  autopilot_question: 'Autopilot question',
+  autopilot_summary: 'Autopilot summary',
 };
 const reasonText = (r: string | null, d: string | null) =>
   [r ? (REASONS[r] ?? r.replaceAll('_', ' ')) : null, d].filter(Boolean).join(' ');
@@ -127,6 +134,8 @@ function ConnectionForm({
   const [test, setTest] = useState<TestResult | null>(null);
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setD((x) => ({ ...x, [k]: v }));
   const live = d.kind !== 'fixture';
+  /** Reached over the internet with a key; the built-in AI is neither. */
+  const remote = live && d.kind !== 'builtin';
   const compat = d.kind === 'openai_compatible';
   const addressChanged = !isNew && (d.baseUrl !== initial.baseUrl || d.authStyle !== initial.authStyle);
 
@@ -137,10 +146,10 @@ function ConnectionForm({
         body: {
           kind: d.kind,
           label: d.label,
-          ...(live && d.baseUrl.trim() ? { baseUrl: d.baseUrl.trim() } : {}),
+          ...(remote && d.baseUrl.trim() ? { baseUrl: d.baseUrl.trim() } : {}),
           authStyle: d.authStyle,
           model: d.model.trim(),
-          ...(key.trim() ? { apiKey: key.trim() } : {}),
+          ...(remote && key.trim() ? { apiKey: key.trim() } : {}),
           enabled: d.enabled,
           timeoutMs: d.timeoutMs,
           maxOutputTokens: d.maxOutputTokens,
@@ -170,9 +179,9 @@ function ConnectionForm({
         method: 'POST',
         body: {
           kind: d.kind,
-          ...(d.baseUrl.trim() ? { baseUrl: d.baseUrl.trim() } : {}),
+          ...(remote && d.baseUrl.trim() ? { baseUrl: d.baseUrl.trim() } : {}),
           authStyle: d.authStyle,
-          ...(key.trim() ? { apiKey: key.trim() } : {}),
+          ...(remote && key.trim() ? { apiKey: key.trim() } : {}),
           ...(!isNew ? { connection: d.id } : {}),
         },
       }),
@@ -225,7 +234,7 @@ function ConnectionForm({
             disabled={off || d.kind === 'fixture' || !isNew}
             onChange={(e) => set('kind', e.target.value as ProviderKind)}
           >
-            {(['anthropic', 'openai', 'gemini', 'openai_compatible'] as const).map((k) => (
+            {(['builtin', 'anthropic', 'openai', 'gemini', 'openai_compatible'] as const).map((k) => (
               <option key={k} value={k}>
                 {PROVIDER_KIND_LABELS[k]}
               </option>
@@ -233,7 +242,7 @@ function ConnectionForm({
             {d.kind === 'fixture' && <option value="fixture">{PROVIDER_KIND_LABELS.fixture}</option>}
           </Select>
         </Field>
-        {live && (
+        {remote && (
           <Field
             label={compat ? 'Base URL' : 'Base URL (optional)'}
             htmlFor={f('base')}
@@ -269,7 +278,7 @@ function ConnectionForm({
             </Select>
           </Field>
         )}
-        {live ? (
+        {remote ? (
           <Field
             label="API key"
             htmlFor={f('key')}
@@ -305,7 +314,8 @@ function ConnectionForm({
           </Field>
         ) : (
           <div className="flex items-end text-xs text-muted">
-            <Lock className="mr-1.5 size-3.5" /> No key needed
+            <Lock className="mr-1.5 size-3.5" />{' '}
+            {d.kind === 'builtin' ? 'No key and no address: it runs on your own server' : 'No key needed'}
           </div>
         )}
         <Field label="Model" htmlFor={f('model')} hint="Recorded with its version on every call">
@@ -498,7 +508,7 @@ function AddAi({ open, onOpenChange, taken }: { open: boolean; onOpenChange: (o:
               <span className="font-medium">{p.label}</span>
               <span className="flex gap-1">
                 {p.freeTier && <Badge tone="success">Free tier</Badge>}
-                <Badge>{p.kind === 'openai_compatible' ? 'OpenAI-style' : p.kind}</Badge>
+                <Badge>{p.kind === 'openai_compatible' ? 'OpenAI-style' : p.kind === 'builtin' ? 'own server' : p.kind}</Badge>
               </span>
             </button>
           ))}
@@ -535,6 +545,215 @@ function AddAi({ open, onOpenChange, taken }: { open: boolean; onOpenChange: (o:
   );
 }
 
+interface BuiltinStatus {
+  configured: boolean;
+  reachable: boolean;
+  version: string | null;
+  models: { name: string; sizeBytes: number | null }[];
+  pulls: { model: string; status: string; percent: number | null; error: string | null; finishedAt: string | null }[];
+  suggestions: { model: string; sizeGb: number; minRamGb: number; note: string }[];
+  defaultModel: string;
+  error: string | null;
+}
+const gb = (b: number | null) => (b ? `${(b / 1e9).toFixed(1)} GB` : '');
+
+/** The built-in AI: an open model in a container next to SampIntel. Pick, download and switch it on from here. */
+function BuiltinCard({ canManage, connected, taken }: { canManage: boolean; connected: Conn | null; taken: string[] }) {
+  const qc = useQueryClient();
+  const [custom, setCustom] = useState('');
+  const st = useQuery({
+    queryKey: ['ai', 'builtin'],
+    queryFn: () => api<BuiltinStatus>('/ai/builtin'),
+    refetchInterval: (q) => (q.state.data?.pulls.some((p) => !p.finishedAt) ? 2000 : 30_000),
+  });
+  const pull = useMutation({
+    mutationFn: (model: string) => api('/ai/builtin/pull', { method: 'POST', body: { model } }),
+    onSuccess: (_, m) => {
+      toast.success(`Downloading ${m}. It can take a few minutes.`);
+      setCustom('');
+      void qc.invalidateQueries({ queryKey: ['ai', 'builtin'] });
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+  const use = useMutation({
+    mutationFn: (model: string) =>
+      api(`/ai/providers/${connected?.id ?? (taken.includes('builtin') ? 'builtin-ai' : 'builtin')}`, {
+        method: 'PUT',
+        body: {
+          kind: 'builtin',
+          label: connected?.label ?? 'Built-in AI',
+          model,
+          enabled: connected?.enabled ?? false,
+          timeoutMs: connected?.timeoutMs ?? 90_000,
+          maxOutputTokens: connected?.maxOutputTokens ?? 600,
+          priceInputPerMTokUsd: 0,
+          priceOutputPerMTokUsd: 0,
+        },
+      }),
+    onSuccess: (_, m) => {
+      toast.success(`Built-in AI set to ${m}. Test it on its card below.`);
+      void qc.invalidateQueries({ queryKey: ['ai'] });
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+  const s = st.data;
+  const have = new Set(s?.models.map((m) => m.name) ?? []);
+  const pulling = (m: string) => s?.pulls.find((p) => p.model === m && !p.finishedAt);
+  return (
+    <Card className="mb-6 overflow-hidden" data-testid="builtin-ai">
+      <div className="relative">
+        <div
+          aria-hidden
+          className="fun-shine absolute inset-0 bg-[linear-gradient(110deg,rgb(52_211_153/0.18),rgb(56_189_248/0.18),rgb(167_139_250/0.2))]"
+        />
+        <div className="relative">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-2">
+                <Server className="size-4 text-accent" aria-hidden /> Built-in AI
+              </span>
+            }
+            description="SampIntel's own AI: an open model in a container on your server. No key, no per-call cost, and nothing leaves the server. Only the API can reach it."
+            action={
+              !s ? null : !s.configured ? (
+                <Badge>Not installed</Badge>
+              ) : s.reachable ? (
+                <Badge tone="success">Running{s.version ? ` · Ollama ${s.version}` : ''}</Badge>
+              ) : (
+                <Badge tone="warning">Starting or stopped</Badge>
+              )
+            }
+          />
+        </div>
+      </div>
+      {!s ? (
+        <Loading />
+      ) : !s.configured ? (
+        <CardBody className="text-sm text-muted">
+          The <code>ai</code> container is not set up on this server. Starting it is a one-time step for whoever runs the
+          server (docs/guides/built-in-ai.md). Everything else on this page works without it.
+        </CardBody>
+      ) : (
+        <CardBody className="grid gap-5 lg:grid-cols-2">
+          <div>
+            <p className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">Downloaded models</p>
+            {!s.models.length ? (
+              <p className="text-sm text-muted">
+                {s.reachable ? 'None yet. Download one on the right.' : (s.error ?? 'The container is not answering yet.')}
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {s.models.map((m) => (
+                  <li key={m.name} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface-2 px-3 py-2">
+                    <span className="flex items-center gap-2 text-sm">
+                      <Cpu className="size-4 text-accent" aria-hidden />
+                      <span className="font-mono">{m.name}</span>
+                      <span className="text-xs text-muted">{gb(m.sizeBytes)}</span>
+                      {connected?.model === m.name && <Badge tone="success">In use</Badge>}
+                    </span>
+                    {canManage && connected?.model !== m.name && (
+                      <Button size="sm" variant="primary" disabled={use.isPending} onClick={() => use.mutate(m.name)}>
+                        Use this
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {connected && !connected.enabled && (
+              <p className="mt-3 text-xs text-muted">
+                To let it answer open questions in QA runs too, tick “Use this AI for model answers” on its card below. The
+                Autopilot can use it for summaries and questions from the Autopilot page.
+              </p>
+            )}
+          </div>
+          <div>
+            <p className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">Download a model</p>
+            <ul className="space-y-2">
+              {s.suggestions.map((m) => {
+                const p = pulling(m.model);
+                return (
+                  <li key={m.model} className="rounded-xl border border-border bg-surface-2 px-3 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm">
+                        <span className="font-mono font-medium">{m.model}</span>{' '}
+                        <span className="text-xs text-muted">
+                          about {m.sizeGb} GB, {m.minRamGb} GB RAM
+                        </span>
+                        {m.model === s.defaultModel && (
+                          <Badge tone="accent" className="ml-1">
+                            Default
+                          </Badge>
+                        )}
+                      </span>
+                      {have.has(m.model) ? (
+                        <Badge tone="success">Downloaded</Badge>
+                      ) : canManage && s.reachable && !p ? (
+                        <Button size="sm" disabled={pull.isPending} onClick={() => pull.mutate(m.model)}>
+                          <Download /> Download
+                        </Button>
+                      ) : null}
+                    </div>
+                    <p className="text-xs text-muted">{m.note}</p>
+                    {p && (
+                      <div className="mt-2">
+                        <div
+                          className="h-2 overflow-hidden rounded-full bg-surface-3"
+                          role="progressbar"
+                          aria-label={`Downloading ${m.model}`}
+                          aria-valuenow={p.percent ?? 0}
+                        >
+                          <span
+                            className="block h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-500 transition-[width]"
+                            style={{ width: `${p.percent ?? 3}%` }}
+                          />
+                        </div>
+                        <p className="mt-1 text-[11px] text-muted">
+                          {p.status} {p.percent != null ? `${p.percent}%` : ''}
+                        </p>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            {s.pulls
+              .filter((p) => p.error)
+              .slice(0, 1)
+              .map((p) => (
+                <p key={p.model} className="mt-2 text-xs text-danger">
+                  {p.model}: {p.error}
+                </p>
+              ))}
+            {canManage && s.reachable && (
+              <form
+                className="mt-3 flex gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (custom.trim()) pull.mutate(custom.trim());
+                }}
+              >
+                <label htmlFor="builtin-custom" className="sr-only">
+                  Any other open model
+                </label>
+                <Input
+                  id="builtin-custom"
+                  placeholder="Any other open model, e.g. gemma4:e2b"
+                  value={custom}
+                  onChange={(e) => setCustom(e.target.value)}
+                />
+                <Button type="submit" size="sm" className="h-10" disabled={pull.isPending || !custom.trim()}>
+                  <Download /> Get
+                </Button>
+              </form>
+            )}
+          </div>
+        </CardBody>
+      )}
+    </Card>
+  );
+}
+
 export default function ProvidersPage() {
   const can = useCan('qa_projects.read');
   const canManage = useCan('providers.manage');
@@ -556,6 +775,11 @@ export default function ProvidersPage() {
           )
         }
       />
+      <BuiltinCard
+        canManage={canManage}
+        connected={list.data?.find((c) => c.kind === 'builtin') ?? null}
+        taken={list.data?.map((c) => c.id) ?? []}
+      />
       {list.isLoading ? (
         <Loading />
       ) : (
@@ -567,6 +791,8 @@ export default function ProvidersPage() {
                 description={
                   c.kind === 'fixture'
                     ? 'Deterministic answers for sandbox runs, no network'
+                    : c.kind === 'builtin'
+                      ? 'Built-in AI on your own server: no key, no per-call cost, nothing leaves the server'
                     : `${PROVIDER_KIND_LABELS[c.kind]}${c.baseUrl ? ` at ${new URL(c.baseUrl).host}` : ''}`
                 }
                 action={c.enabled ? <Badge tone="success">Answering</Badge> : <Badge>Off</Badge>}
@@ -602,7 +828,7 @@ export default function ProvidersPage() {
                 <Td className="text-xs whitespace-nowrap">{when(u.at)}</Td>
                 <Td className="font-mono text-xs">{u.projectCode ?? '—'}</Td>
                 <Td className="text-xs">{u.provider}</Td>
-                <Td className="text-xs">{u.purpose === 'connection_test' ? 'Test' : 'Answer'}</Td>
+                <Td className="text-xs">{PURPOSES[u.purpose] ?? u.purpose.replaceAll('_', ' ')}</Td>
                 <Td className="font-mono text-xs">{u.modelVersion ?? u.model}</Td>
                 <Td className="text-xs tabular-nums">
                   {u.inputTokens} / {u.outputTokens}

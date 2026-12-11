@@ -32,6 +32,17 @@ export const MODULES: ModuleDef[] = [
     summary: 'QA projects, authorizations, executions and model spend at a glance.',
   },
   {
+    n: 0,
+    key: 'autopilot',
+    name: 'Autopilot',
+    group: 'Overview',
+    href: '/autopilot',
+    phase: 6,
+    permission: 'qa_projects.read',
+    ready: true,
+    summary: 'The built-in assistant that runs synthetic QA by itself, audits responses and answers in Hindi or English.',
+  },
+  {
     n: 18,
     key: 'authorization',
     name: 'Authorization Centre',
