@@ -67,7 +67,7 @@ interface Op {
 /** Phase 6: a Supply360 service token, issued during setup, for the cross-app summary route. */
 let serviceToken = '';
 const OPS: Op[] = [
-  { name: 'GET /auth/me', weight: 15, run: (c) => fetch(`${BASE}/auth/me`, { headers: { cookie: c } }) },
+  { name: 'GET /auth/me', weight: 10, run: (c) => fetch(`${BASE}/auth/me`, { headers: { cookie: c } }) },
   { name: 'GET /users', weight: 10, run: (c) => fetch(`${BASE}/users?limit=50`, { headers: { cookie: c } }) },
   { name: 'GET /audit', weight: 10, run: (c) => fetch(`${BASE}/audit?limit=50`, { headers: { cookie: c } }) },
   { name: 'GET /notifications', weight: 10, run: (c) => fetch(`${BASE}/notifications`, { headers: { cookie: c } }) },
@@ -77,9 +77,21 @@ const OPS: Op[] = [
   { name: 'GET /qa/jobs', weight: 5, run: (c) => fetch(`${BASE}/qa/jobs`, { headers: { cookie: c } }) },
   {
     name: 'GET /integration/qa-summary (token)',
-    weight: 15,
+    weight: 10,
     run: () =>
       fetch(`${BASE}/integration/qa-summary?projectRef=PRX10001`, { headers: { authorization: `Bearer ${serviceToken}` } }),
+  },
+  /** Autopilot: its overview (facts from about a dozen queries) and a rules-mode question. */
+  { name: 'GET /autopilot', weight: 5, run: (c) => fetch(`${BASE}/autopilot`, { headers: { cookie: c } }) },
+  {
+    name: 'POST /autopilot/ask',
+    weight: 5,
+    run: (c) =>
+      fetch(`${BASE}/autopilot/ask`, {
+        method: 'POST',
+        headers: { ...csrf, cookie: c },
+        body: JSON.stringify({ question: 'aaj kitne jobs chal rahe hain?' }),
+      }),
   },
   {
     name: 'PUT /settings/tenant',

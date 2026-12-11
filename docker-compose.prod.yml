@@ -6,7 +6,10 @@
 #   the network of each service it talks to:
 #       postgres  <- migrate, api          redis <- api
 #       api       <- web, samp-intel-ai    web   <- samp-intel-ai
+#       ai        <- api
 # - Only the API also joins api-egress, an outbound-only network, because it calls the AI providers tenants add.
+# - ai is the built-in AI (Ollama). Only the API can reach it, on the internal `ai` network. It also joins ai-egress,
+#   an outbound-only network, to download open models; nothing listens there and no port is published.
 # - The gateway also joins publicweb, an external network this file does not create or manage. The edge proxy on it
 #   terminates TLS and forwards to http://samp-intel-ai:80.
 # - Each service reads environment/<service>.env (copy each environment/<service>.env.example and fill it in).
@@ -63,6 +66,7 @@ services:
         aliases: [samp-intel-ai-api]
       postgres: {}
       redis: {}
+      ai: {}
       api-egress: {}
     security_opt: ['no-new-privileges:true']
     healthcheck:
@@ -90,6 +94,20 @@ services:
       retries: 6
     depends_on: { api: { condition: service_healthy } }
 
+  # The built-in AI. The API reaches it at http://ai:11434 (BUILTIN_AI_URL in environment/api.env).
+  ai:
+    image: registry.sampledge.com/samp-intel-ai/ai:1.0.0
+    restart: unless-stopped
+    env_file: environment/ai.env
+    volumes: ['aimodels:/root/.ollama']
+    networks: [ai, ai-egress]
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      test: ['CMD', 'ollama', 'list']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
   samp-intel-ai:
     image: registry.sampledge.com/samp-intel-ai/samp-intel-ai:1.0.0
     container_name: samp-intel-ai
@@ -112,8 +130,11 @@ networks:
   redis: { internal: true }
   api: { internal: true }
   web: { internal: true }
+  ai: { internal: true }
   # Outbound-only network for the API's calls to AI providers. Nothing listens on it and no port is published.
   api-egress: {}
+  # Outbound-only network the built-in AI uses to download models. Only ai joins it.
+  ai-egress: {}
   # Created and managed outside this file (the edge proxy's stack). Only samp-intel-ai joins it.
   publicweb:
     name: publicweb
@@ -122,3 +143,4 @@ networks:
 volumes:
   pgdata:
   redisdata:
+  aimodels:

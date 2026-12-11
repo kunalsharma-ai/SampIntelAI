@@ -5,7 +5,15 @@ import { z } from 'zod';
 import { ENV, type Env } from '../config.js';
 import { sealerFor, Sealer } from '../crypto/sealer.js';
 import type { PublicQuestion } from './fixture-surveys.js';
-import { complete, extractJson, ModelUnavailable, type Completion, type Connection, type Prompt } from './providers.js';
+import {
+  complete,
+  extractJson,
+  ModelUnavailable,
+  type Completion,
+  type Connection,
+  type Deps,
+  type Prompt,
+} from './providers.js';
 import { unit, type ProfileView } from './recognize.js';
 import { BudgetStop } from './runner.js';
 
@@ -62,8 +70,11 @@ function fixtureComplete(prompt: { system: string; user: string }, model: string
 @Injectable()
 export class ModelGateway {
   private readonly sealer: Sealer;
+  /** How the adapters reach the network. Only the built-in AI's configured address skips the public-https rule. */
+  readonly deps: Deps;
   constructor(@Inject(ENV) env: Env) {
     this.sealer = sealerFor(env);
+    this.deps = { fetch: (...a) => fetch(...a), builtinBase: env.BUILTIN_AI_URL ?? null };
   }
 
   /** The seal is bound to the tenant and the connection id, so a sealed key cannot be moved to another row. */
@@ -159,7 +170,7 @@ export class ModelGateway {
               Promise.resolve(fixtureComplete(prompt, cfg.model)),
               new Promise<never>((_, rej) => setTimeout(() => rej(new ModelUnavailable('timeout')), cfg.timeoutMs)),
             ])
-          : await complete(this.connection(cfg), prompt);
+          : await complete(this.connection(cfg), prompt, this.deps);
     } catch (e) {
       if (e instanceof ModelUnavailable)
         await tx
@@ -204,6 +215,37 @@ export class ModelGateway {
     });
     const got = data as z.infer<typeof AnswerOut> | null;
     return got ? { answer: got.answer } : ({ invalid: true } as const);
+  }
+
+  /**
+   * A free-text call for the Autopilot (summaries and answers to people), through a named connection. Metered and
+   * budget-checked like any other call. Returns null when the connection is missing, off-line or refused.
+   */
+  async write(
+    tx: Tx,
+    ctx: { tenantId: string; projectId?: string | null },
+    connectionId: string,
+    purpose: string,
+    prompt: Prompt,
+  ): Promise<{ text: string; modelVersion: string } | { failed: string }> {
+    const [cfg] = await tx.select().from(providerConfigurations).where(eq(providerConfigurations.provider, connectionId));
+    if (!cfg) return { failed: 'connection_missing' };
+    if (cfg.kind === 'fixture') return { failed: 'fixture_is_local' };
+    try {
+      const r = await this.metered(
+        tx,
+        cfg,
+        { tenantId: ctx.tenantId, projectId: ctx.projectId ?? null, jobId: null, sessionId: null },
+        purpose,
+        { ...prompt, json: false },
+        (text) => text.trim().length > 0,
+      );
+      return r.ok ? { text: r.text.trim(), modelVersion: r.modelVersion } : { failed: 'invalid_output' };
+    } catch (e) {
+      if (e instanceof BudgetStop) return { failed: 'refused_budget' };
+      if (e instanceof ModelUnavailable) return { failed: e.reason };
+      throw e;
+    }
   }
 
   /** A small fictional question, so a person can see a connection work before turning it on. It is metered too. */

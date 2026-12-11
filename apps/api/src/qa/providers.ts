@@ -32,6 +32,8 @@ export interface Connection {
 export interface Prompt {
   system: string;
   user: string;
+  /** Ask for a JSON reply (the default). Plain text is used for summaries and answers to people. */
+  json?: boolean;
 }
 
 export interface Completion {
@@ -44,10 +46,15 @@ export interface Completion {
 export interface Deps {
   fetch: typeof fetch;
   resolve?: (host: string) => Promise<{ address: string }[]>;
+  /**
+   * The built-in AI's address, from server configuration (BUILTIN_AI_URL), for example http://ai:11434. It is the
+   * one address allowed past the public-https rule, because no tenant can type or change it.
+   */
+  builtinBase?: string | null;
 }
 const live: Deps = { fetch: (...a) => fetch(...a) };
 
-export const DEFAULT_BASE: Record<Exclude<ProviderKind, 'fixture' | 'openai_compatible'>, string> = {
+export const DEFAULT_BASE: Record<Exclude<ProviderKind, 'fixture' | 'openai_compatible' | 'builtin'>, string> = {
   anthropic: 'https://api.anthropic.com',
   openai: 'https://api.openai.com/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
@@ -55,7 +62,8 @@ export const DEFAULT_BASE: Record<Exclude<ProviderKind, 'fixture' | 'openai_comp
 
 function baseOf(c: Pick<Connection, 'kind' | 'baseUrl'>) {
   if (c.baseUrl) return c.baseUrl.replace(/\/+$/, '');
-  if (c.kind === 'openai_compatible' || c.kind === 'fixture') throw new ModelUnavailable('base_url_required');
+  if (c.kind === 'openai_compatible' || c.kind === 'fixture' || c.kind === 'builtin')
+    throw new ModelUnavailable('base_url_required');
   return DEFAULT_BASE[c.kind];
 }
 
@@ -163,8 +171,41 @@ function anthropicError(e: unknown, key: string | null): ModelUnavailable {
   return new ModelUnavailable('provider_error', clean(e, key));
 }
 
+/** The built-in AI's base address. A connection's own base URL is ignored, so a tenant can never redirect it. */
+export function builtinBaseOf(deps: Deps): string {
+  if (!deps.builtinBase) throw new ModelUnavailable('builtin_not_installed');
+  return deps.builtinBase.replace(/\/+$/, '');
+}
+
+/** The built-in AI speaks Ollama's chat API. Thinking is off so small models answer quickly on a CPU. */
+async function builtinComplete(c: Connection, p: Prompt, deps: Deps): Promise<Completion> {
+  const base = builtinBaseOf(deps);
+  const j = (await call({ ...c, apiKey: null }, deps, `${base}/api/chat`, {
+    method: 'POST',
+    body: {
+      model: c.model,
+      stream: false,
+      think: false,
+      keep_alive: '30m',
+      ...(p.json === false ? {} : { format: 'json' }),
+      options: { num_predict: c.maxOutputTokens, temperature: 0.2 },
+      messages: [
+        { role: 'system', content: p.system },
+        { role: 'user', content: p.user },
+      ],
+    },
+  })) as { model?: string; message?: { content?: string }; prompt_eval_count?: number; eval_count?: number };
+  return {
+    text: j.message?.content ?? '',
+    modelVersion: `${j.model ?? c.model}@builtin`,
+    inputTokens: num(j.prompt_eval_count),
+    outputTokens: num(j.eval_count),
+  };
+}
+
 export async function complete(c: Connection, p: Prompt, deps: Deps = live): Promise<Completion> {
   if (c.kind === 'fixture') throw new ModelUnavailable('fixture_is_local');
+  if (c.kind === 'builtin') return builtinComplete(c, p, deps);
   if (!c.apiKey) throw new ModelUnavailable('key_required');
   const base = await checked(c, deps);
 
@@ -196,7 +237,10 @@ export async function complete(c: Connection, p: Prompt, deps: Deps = live): Pro
       body: {
         systemInstruction: { parts: [{ text: p.system }] },
         contents: [{ role: 'user', parts: [{ text: p.user }] }],
-        generationConfig: { maxOutputTokens: c.maxOutputTokens, responseMimeType: 'application/json' },
+        generationConfig: {
+          maxOutputTokens: c.maxOutputTokens,
+          ...(p.json === false ? {} : { responseMimeType: 'application/json' }),
+        },
       },
     })) as {
       candidates?: { content?: { parts?: { text?: string }[] } }[];
@@ -224,7 +268,10 @@ export async function complete(c: Connection, p: Prompt, deps: Deps = live): Pro
         { role: 'user', content: p.user },
       ],
       ...(openai
-        ? { max_completion_tokens: c.maxOutputTokens, response_format: { type: 'json_object' } }
+        ? {
+            max_completion_tokens: c.maxOutputTokens,
+            ...(p.json === false ? {} : { response_format: { type: 'json_object' } }),
+          }
         : { max_tokens: c.maxOutputTokens }),
     },
   })) as {
@@ -246,6 +293,12 @@ export async function complete(c: Connection, p: Prompt, deps: Deps = live): Pro
 /** The models a key can use, so a person can pick one instead of typing an id. */
 export async function listModels(c: Connection, deps: Deps = live): Promise<string[]> {
   if (c.kind === 'fixture') return ['fixture-answerer'];
+  if (c.kind === 'builtin') {
+    const j = (await call({ ...c, apiKey: null }, deps, `${builtinBaseOf(deps)}/api/tags`, { method: 'GET' })) as {
+      models?: { name?: string }[];
+    };
+    return [...new Set((j.models ?? []).map((m) => m.name ?? '').filter((x) => x && x.length <= 120))].sort();
+  }
   if (!c.apiKey) throw new ModelUnavailable('key_required');
   const base = await checked(c, deps);
   let ids: string[] = [];

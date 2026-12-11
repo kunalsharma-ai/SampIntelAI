@@ -256,3 +256,38 @@ describe('model adapters', () => {
     expect(extractJson('no json here')).toBeNull();
   });
 });
+
+describe('built-in AI', () => {
+  const builtin = (o: Partial<Connection> = {}) => conn({ kind: 'builtin', baseUrl: null, apiKey: null, model: 'qwen3.5:2b', ...o });
+
+  it('calls only the configured server address, with no key and thinking off', async () => {
+    const { deps, calls } = fake(() =>
+      json({ model: 'qwen3.5:2b', message: { content: '{"answer":"ok answer","confidence":0.7}' }, prompt_eval_count: 40, eval_count: 9 }),
+    );
+    const out = await complete(builtin({ baseUrl: 'https://evil.example.com' }), prompt, { ...deps, builtinBase: 'http://ai:11434/' });
+    expect(calls[0]!.url).toBe('http://ai:11434/api/chat');
+    const body = JSON.parse(String(calls[0]!.init.body));
+    expect(body).toMatchObject({ model: 'qwen3.5:2b', stream: false, think: false, format: 'json' });
+    expect(hdr(calls[0]!.init, 'authorization')).toBeNull();
+    expect(out).toMatchObject({ modelVersion: 'qwen3.5:2b@builtin', inputTokens: 40, outputTokens: 9 });
+  });
+
+  it('asks for plain text when JSON is not wanted', async () => {
+    const { deps, calls } = fake(() => json({ message: { content: 'hello' } }));
+    await complete(builtin(), { ...prompt, json: false }, { ...deps, builtinBase: 'http://ai:11434' });
+    expect(JSON.parse(String(calls[0]!.init.body)).format).toBeUndefined();
+  });
+
+  it('is unavailable when the server has no built-in AI, and lists downloaded models', async () => {
+    const { deps } = fake(() => json({ models: [{ name: 'qwen3.5:2b' }, { name: 'gemma4:e2b' }] }));
+    await expect(complete(builtin(), prompt, deps)).rejects.toMatchObject({ reason: 'builtin_not_installed' });
+    expect(await listModels(builtin(), { ...deps, builtinBase: 'http://ai:11434' })).toEqual(['gemma4:e2b', 'qwen3.5:2b']);
+  });
+
+  it('reports a missing model as model_not_found', async () => {
+    const { deps } = fake(() => json({ error: "model 'x' not found" }, 404));
+    await expect(complete(builtin({ model: 'x' }), prompt, { ...deps, builtinBase: 'http://ai:11434' })).rejects.toMatchObject({
+      reason: 'model_not_found',
+    });
+  });
+});

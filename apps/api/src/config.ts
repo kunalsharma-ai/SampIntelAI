@@ -33,6 +33,20 @@ const Env = z.object({
   METRICS_TOKEN: z.string().min(32, 'METRICS_TOKEN must be at least 32 characters').optional(),
   /** `json` writes one JSON object per log line (default in production); `text` is for local work. */
   LOG_FORMAT: z.enum(['json', 'text']).optional(),
+  /**
+   * The built-in AI container (Ollama), reachable only by the API over the internal `ai` network, for example
+   * http://ai:11434. Unset means the built-in AI is not installed. It is server configuration: no tenant can change it.
+   */
+  BUILTIN_AI_URL: z.url({ protocol: /^https?$/ }).optional(),
+  /** The model the screen suggests first for the built-in AI. People can download and choose another. */
+  BUILTIN_AI_MODEL: z.string().min(1).max(120).default('qwen3.5:2b'),
+  /** Download BUILTIN_AI_MODEL when the API starts and the built-in AI does not have it yet. */
+  BUILTIN_AI_AUTO_DOWNLOAD: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  /** Seconds between Autopilot passes; 0 turns the Autopilot loop off for this API process. */
+  AUTOPILOT_TICK_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
   /** Reverse proxies in front of the API that append to X-Forwarded-For (edge proxy + samp-intel-ai = 2). */
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).optional(),
 });

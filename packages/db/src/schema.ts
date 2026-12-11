@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  doublePrecision,
   index,
   integer,
   bigint,
@@ -370,6 +371,9 @@ export const surveyQuestionRecords = pgTable(
     validation: text('validation').notNull(),
     flags: text('flags').array().notNull(),
     seconds: integer('seconds').notNull(),
+    /** The range the survey page declared for a number question, so the Autopilot can audit and probe it. */
+    minValue: doublePrecision('min_value'),
+    maxValue: doublePrecision('max_value'),
   },
   (t) => [index('questions_session').on(t.tenantId, t.sessionId, t.seq)],
 );
@@ -564,4 +568,67 @@ export const reportExports = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index('exports_tenant').on(t.tenantId, t.createdAt.desc())],
+);
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * SampIntel Autopilot. Its settings live in `settings` (key `autopilot`). Everything it does is logged here, and its
+ * response audits are kept apart from the runner's quality findings. Nothing here is human data.
+ * ------------------------------------------------------------------------------------------------------------- */
+
+/** Append-only log of what the Autopilot did and why, shown as its activity feed. */
+export const autopilotActions = pgTable(
+  'autopilot_actions',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    kind: text('kind').notNull(),
+    projectId: uuid('project_id'),
+    jobId: uuid('job_id'),
+    title: text('title').notNull(),
+    detail: jsonb('detail').notNull().default({}),
+    at: ts('at').notNull().defaultNow(),
+  },
+  (t) => [
+    index('autopilot_actions_at').on(t.tenantId, t.at.desc()),
+    index('autopilot_actions_job').on(t.tenantId, t.jobId, t.kind),
+  ],
+);
+
+/** One row per synthetic session the Autopilot has audited, so each is audited once. */
+export const autopilotSessionAudits = pgTable(
+  'autopilot_session_audits',
+  {
+    tenantId: tenantId(),
+    sessionId: uuid('session_id')
+      .primaryKey()
+      .references(() => syntheticSessions.id, { onDelete: 'cascade' }),
+    findings: integer('findings').notNull(),
+    at: ts('at').notNull().defaultNow(),
+  },
+  (t) => [index('autopilot_audits_tenant').on(t.tenantId, t.at.desc())],
+);
+
+/** Logic, range and routing errors found in synthetic responses. */
+export const autopilotFindings = pgTable(
+  'autopilot_findings',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => aiProjects.id, { onDelete: 'cascade' }),
+    sessionId: uuid('session_id')
+      .notNull()
+      .references(() => syntheticSessions.id, { onDelete: 'cascade' }),
+    category: text('category').notNull(),
+    kind: text('kind').notNull(),
+    severity: text('severity').notNull(),
+    questionId: text('question_id').notNull().default(''),
+    detail: text('detail').notNull(),
+    at: ts('at').notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('autopilot_findings_key').on(t.tenantId, t.sessionId, t.kind, t.questionId),
+    index('autopilot_findings_project').on(t.tenantId, t.projectId, t.at.desc()),
+  ],
 );

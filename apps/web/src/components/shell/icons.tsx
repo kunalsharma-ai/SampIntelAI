@@ -25,11 +25,13 @@ import {
   ClipboardList,
   FolderKanban,
   Link2,
+  Bot,
   type LucideProps,
 } from 'lucide-react';
 
 const MAP: Record<string, (p: LucideProps) => React.ReactNode> = {
   dashboard: LayoutDashboard,
+  autopilot: Bot,
   'qa-projects': FolderKanban,
   supply360: Link2,
   authorization: KeyRound,
